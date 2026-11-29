@@ -12,21 +12,21 @@ with DAG(
     tags=["kushneruk"],
 ) as dag:
     landing_to_bronze = SparkSubmitOperator(
-        application="dags/kushneruk/landing_to_bronze.py",
+        application="/opt/project/dags/kushneruk/landing_to_bronze.py",
         task_id="landing_to_bronze",
-        conn_id="spark-default",
+        conn_id="spark_default",
         verbose=True,
     )
     bronze_to_silver = SparkSubmitOperator(
-        application="dags/kushneruk/bronze_to_silver.py",
+        application="/opt/project/dags/kushneruk/bronze_to_silver.py",
         task_id="bronze_to_silver",
-        conn_id="spark-default",
+        conn_id="spark_default",
         verbose=True,
     )
     silver_to_gold = SparkSubmitOperator(
-        application="dags/kushneruk/silver_to_gold.py",
+        application="/opt/project/dags/kushneruk/silver_to_gold.py",
         task_id="silver_to_gold",
-        conn_id="spark-default",
+        conn_id="spark_default",
         verbose=True,
     )
 

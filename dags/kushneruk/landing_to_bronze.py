@@ -30,33 +30,65 @@ def _strip_bom(df):
 
 def main():
     import os
+    import shutil
 
-    os.environ["PYSPARK_SUBMIT_ARGS"] = "--driver-memory 2g pyspark-shell"
+    if not os.environ.get("SPARK_ENV_LOADED"):
+        os.environ["PYSPARK_SUBMIT_ARGS"] = "--driver-memory 2g pyspark-shell"
     import bootstrap_spark
 
     bootstrap_spark.prepare()
-    from layout import BRONZE, LANDING, TABLES
+    from guards import (
+        accept_landing,
+        file_sha256,
+        publish_parquet,
+        reject_html,
+        require_columns,
+        require_rows,
+        validate_csv,
+    )
+    from layout import BRONZE, FTP_URL, LANDING, TABLE_COLUMNS, TABLES
 
-    LANDING.mkdir(parents=True, exist_ok=True)
-    saved = os.getcwd()
-    os.chdir(LANDING)
+    # Етап 1. Обидва CSV мають пройти перевірку заголовка до публікації landing.
+    staging = LANDING.parent / "landing_staging"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
     try:
+        saved = os.getcwd()
+        os.chdir(staging)
+        try:
+            for table in TABLES:
+                download_data(table)
+        finally:
+            os.chdir(saved)
+
+        files = {}
         for table in TABLES:
-            download_data(table)
+            path = staging / f"{table}.csv"
+            reject_html(path)
+            validate_csv(path, TABLE_COLUMNS[table])
+            digest = file_sha256(path)
+            files[path.name] = {"sha256": digest, "bytes": path.stat().st_size}
+            print(f"{path.name}: bytes={files[path.name]['bytes']} sha256={digest}", flush=True)
+        accept_landing(staging, LANDING, {"source": FTP_URL, "files": files})
     finally:
-        os.chdir(saved)
+        if staging.exists():
+            shutil.rmtree(staging)
 
     spark = bootstrap_spark.session("KushnerukLandingToBronze")
     try:
         for table in TABLES:
             df = _strip_bom(
-                spark.read.option("header", True).option("escape", '"').csv(str(LANDING / f"{table}.csv"))
-            )
+                spark.read.option("header", True)
+                .option("escape", '"')
+                .csv(str(LANDING / f"{table}.csv"))
+            ).cache()
+            require_columns(df, TABLE_COLUMNS[table], f"bronze/{table}")
+            require_rows(df, f"bronze/{table}")
             # Етап 1. Збереження прочитаного CSV у parquet, тека bronze/{table}.
-            target = BRONZE / table
-            df.write.mode("overwrite").parquet(str(target))
+            publish_parquet(df, BRONZE / table)
             print(f"bronze/{table}", flush=True)
-            df.show()
+            spark.read.parquet(str(BRONZE / table)).show()
     finally:
         spark.stop()
 

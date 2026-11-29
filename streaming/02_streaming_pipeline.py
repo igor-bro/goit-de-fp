@@ -12,10 +12,11 @@ os.environ["PYSPARK_SUBMIT_ARGS"] = (
 )
 
 import bootstrap_spark
-from pyspark.sql.functions import avg, col, current_timestamp, from_json, round as spark_round
+from pyspark.sql.functions import avg, col, current_timestamp, from_json, lit, round as spark_round, when
 from pyspark.sql.types import IntegerType, LongType, StringType, StructField, StructType
 
-from layout import JAR
+from guards import require_columns, require_rows
+from layout import BIO_COLUMNS, JAR
 from streaming.configs import (
     INPUT_TOPIC,
     OUTPUT_TOPIC,
@@ -23,7 +24,9 @@ from streaming.configs import (
     ensure_topic,
     jdbc_options,
     mysql_connect,
+    reset_topic,
     spark_kafka_options,
+    topic_message_count,
 )
 
 bootstrap_spark.prepare()
@@ -53,7 +56,6 @@ def prepare_sink():
     conn = mysql_connect()
     try:
         with conn.cursor() as cur:
-            cur.execute(f"CREATE DATABASE IF NOT EXISTS {schema}")
             cur.execute(
                 f"""
                 CREATE TABLE IF NOT EXISTS {schema}.{table} (
@@ -67,10 +69,9 @@ def prepare_sink():
                 )
                 """
             )
-            cur.execute(f"DELETE FROM {schema}.{table}")
     finally:
         conn.close()
-    print(f"Таблиця {SINK_TABLE} готова, попередні рядки прибрані", flush=True)
+    print(f"Таблиця {SINK_TABLE} готова", flush=True)
 
 
 def publish(batch_df, batch_id):
@@ -79,7 +80,12 @@ def publish(batch_df, batch_id):
     print(f"Мікробатч {batch_id}: груп {count}", flush=True)
     if count == 0:
         rows.unpersist()
-        return
+        raise RuntimeError("Мікробатч порожній, у Kafka і MySQL нічого не записано")
+    require_columns(
+        rows,
+        ("sport", "medal", "sex", "country_noc", "avg_height", "avg_weight", "timestamp"),
+        f"мікробатч {batch_id}",
+    )
 
     rows.orderBy("sport", "medal", "sex", "country_noc").show(10, truncate=False)
 
@@ -110,12 +116,15 @@ def publish(batch_df, batch_id):
     )
     print(f"Етап 6.а) записано в топік {OUTPUT_TOPIC}", flush=True)
 
-    # Етап 6.б): запис у базу даних.
+    # Етап 6.б): запис у базу даних. Жива таблиця підміняється лише після успішного запису.
     schema, table = SINK_TABLE.split(".", 1)
+    nxt = f"{table}_next"
+    prev = f"{table}_prev"
     conn = mysql_connect()
     try:
         with conn.cursor() as cur:
-            cur.execute(f"DELETE FROM {schema}.{table}")
+            cur.execute(f"DROP TABLE IF EXISTS {schema}.{nxt}")
+            cur.execute(f"CREATE TABLE {schema}.{nxt} LIKE {schema}.{table}")
     finally:
         conn.close()
     (
@@ -123,10 +132,24 @@ def publish(batch_df, batch_id):
             "sport", "medal", "sex", "country_noc", "avg_height", "avg_weight", "timestamp"
         )
         .write.format("jdbc")
-        .options(**{key: value for key, value in jdbc_options(SINK_TABLE).items() if key != "fetchsize"})
+        .options(**{
+            key: value
+            for key, value in jdbc_options(f"{schema}.{nxt}").items()
+            if key != "fetchsize"
+        })
         .mode("append")
         .save()
     )
+    conn = mysql_connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"RENAME TABLE {schema}.{table} TO {schema}.{prev}, "
+                f"{schema}.{nxt} TO {schema}.{table}"
+            )
+            cur.execute(f"DROP TABLE IF EXISTS {schema}.{prev}")
+    finally:
+        conn.close()
     print(f"Етап 6.б) записано в {SINK_TABLE}", flush=True)
     rows.unpersist()
 
@@ -135,13 +158,18 @@ def main():
     if CHECKPOINT.exists():
         shutil.rmtree(CHECKPOINT)
     ensure_topic(INPUT_TOPIC)
-    ensure_topic(OUTPUT_TOPIC)
+    if topic_message_count(INPUT_TOPIC) == 0:
+        raise SystemExit(
+            f"Топік {INPUT_TOPIC} порожній. Спочатку запустіть streaming/01_events_to_kafka.py"
+        )
+    reset_topic(OUTPUT_TOPIC)
     prepare_sink()
     spark = bootstrap_spark.session("KushnerukAthleteStream", JAR)
     kafka_options = spark_kafka_options()
 
     # Етап 1. Зчитування фізичних показників з MySQL таблиці olympic_dataset.athlete_bio.
     bio_raw = spark.read.format("jdbc").options(**jdbc_options("athlete_bio")).load()
+    require_columns(bio_raw, BIO_COLUMNS, "athlete_bio")
 
     # Етап 2. Відсіювання порожнього або нечислового зросту і ваги.
     # Порожній рядок, nan і діапазон на кшталт 62,67 не стають double.
@@ -155,8 +183,9 @@ def main():
         )
         .dropDuplicates(["athlete_id"])
         .select("athlete_id", "sex", "height", "weight")
+        .cache()
     )
-    print(f"Біографій після фільтра зросту і ваги: {bio.count()}", flush=True)
+    require_rows(bio, "біографії після фільтра зросту і ваги")
 
     # Етап 3. Читання топіка athlete_event_results і розбір JSON у колонки.
     raw = (
@@ -185,7 +214,10 @@ def main():
     events = parsed.select(
         "athlete_id",
         "sport",
-        "medal",
+        when(
+            col("medal").isNull() | (col("medal") == "") | (col("medal") == "nan"),
+            lit("nan"),
+        ).otherwise(col("medal")).alias("medal"),
         col("country_noc").alias("event_country_noc"),
     )
     joined = events.join(bio, "athlete_id", "inner").select(

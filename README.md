@@ -1,32 +1,31 @@
-# Фінальний проєкт. Стримінг і пакетне озеро
+# Фінальний проєкт
 
-Дві незалежні частини. Пароль MySQL лежить лише в `.env` і в репозиторій не потрапляє.
+Стенд локальний: MySQL, Kafka, Spark і Airflow у Docker. Дані `athlete_bio` та `athlete_event_results` завантажуються з FTP у базу `olympic_dataset`. Логін і пароль беруться з `.env`.
 
-## Частина 1. Kafka і Spark Streaming
+## Запуск
 
-Локальний брокер цієї роботи слухає `localhost:19092`. Порт 9092 на машині зайнятий іншим проєктом, тому його не чіпаємо.
-
-```bash
-docker compose up -d
-py -3.11 streaming/01_events_to_kafka.py
-py -3.11 streaming/02_streaming_pipeline.py
-py -3.11 streaming/03_print_topic.py
-```
-
-`01` читає `olympic_dataset.athlete_event_results` і пише JSON у топік `athlete_event_results`. `02` читає `athlete_bio`, відкидає порожній і нечисловий зріст або вагу, читає топік, з'єднує за `athlete_id` і рахує середні зріст і вагу за `sport`, `medal`, `sex`, `country_noc`. `foreachBatch` пише агрегат у топік `athlete_avg_stats` і в таблицю `kushneruk.athlete_avg_stats`. `03` друкує перші повідомлення вихідного топіка.
-
-Значення `nan` у колонці медалі лишається окремою групою: це виступ без медалі. `country_noc` береться з результату змагань.
-
-## Частина 2. Landing, bronze, silver, gold
-
-CSV качаються з `https://ftp.goit.study/neoversity/`. Spark-завдання спочатку запускаються локально:
+З теки `goit-de-fp`:
 
 ```bash
-py -3.11 dags/kushneruk/landing_to_bronze.py
-py -3.11 dags/kushneruk/bronze_to_silver.py
-py -3.11 dags/kushneruk/silver_to_gold.py
+copy .env.example .env
+docker compose up -d --build
+docker compose logs -f mysql-load
 ```
 
-`project_solution.py` це DAG Airflow. Три `SparkSubmitOperator` ідуть по черзі і дивляться на з'єднання `spark-default`. Шляхи до скриптів відносно кореня репозиторію: `dags/kushneruk/`.
+`mysql-load` має завершитися без помилки. Перший запуск довгий: образ збирається, потім у MySQL заливаються обидва CSV.
 
-Потрібні Python 3.11, Java 17 і `jars/mysql-connector-j-8.0.32.jar`.
+Стримінг:
+
+```bash
+docker compose --profile tools run --rm app streaming/01_events_to_kafka.py
+docker compose --profile tools run --rm app streaming/02_streaming_pipeline.py
+docker compose --profile tools run --rm app streaming/03_print_topic.py
+```
+
+`01` пише результати в топік `athlete_event_results`. `02` рахує середні зріст і вагу та записує їх у топік `athlete_avg_stats` і в таблицю `olympic_dataset.athlete_avg_stats`. `03` друкує повідомлення вихідного топіка.
+
+Airflow: http://localhost:8080, логін `airflow`, пароль `airflow`. DAG `kushneruk_fp_datalake` запускає три Spark-кроки через `SparkSubmitOperator` і з'єднання `spark_default` з master `local[*]`. Теки `data`, `bronze`, `silver` і `gold` лежать у проєкті, його бачить і Airflow, і Spark.
+
+MySQL з комп'ютера: хост `localhost`, порт `3306`, користувач і пароль з `.env`. Усередині контейнерів хост називається `mysql`, брокер `kafka:9092`.
+
+Зупинка: `docker compose down`.

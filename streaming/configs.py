@@ -18,7 +18,7 @@ def load_env():
 
 load_env()
 
-KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:19092")
+KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
 KAFKA_SECURITY = os.environ.get("KAFKA_SECURITY_PROTOCOL", "PLAINTEXT")
 KAFKA_SASL = os.environ.get("KAFKA_SASL_MECHANISM", "PLAIN")
 KAFKA_USER = os.environ.get("KAFKA_USERNAME", "")
@@ -27,12 +27,12 @@ KAFKA_PASSWORD = os.environ.get("KAFKA_PASSWORD", "")
 INPUT_TOPIC = os.environ.get("INPUT_TOPIC", "athlete_event_results")
 OUTPUT_TOPIC = os.environ.get("OUTPUT_TOPIC", "athlete_avg_stats")
 
-MYSQL_HOST = os.environ.get("MYSQL_HOST", "217.61.57.46")
+MYSQL_HOST = os.environ.get("MYSQL_HOST", "mysql")
 MYSQL_PORT = int(os.environ.get("MYSQL_PORT", "3306"))
-MYSQL_USER = os.environ.get("MYSQL_USER", "neo_data_admin")
+MYSQL_USER = os.environ.get("MYSQL_USER", "olympic")
 MYSQL_PASSWORD = os.environ.get("MYSQL_PASSWORD", "")
 MYSQL_DATABASE = os.environ.get("MYSQL_DATABASE", "olympic_dataset")
-SINK_TABLE = os.environ.get("SINK_TABLE", "kushneruk.athlete_avg_stats")
+SINK_TABLE = os.environ.get("SINK_TABLE", "olympic_dataset.athlete_avg_stats")
 
 
 def require_password():
@@ -76,6 +76,57 @@ def jdbc_options(table):
         "password": MYSQL_PASSWORD,
         "fetchsize": "10000",
     }
+
+
+def topic_message_count(name):
+    from kafka import KafkaConsumer, TopicPartition
+
+    consumer = KafkaConsumer(**kafka_admin_params())
+    try:
+        partitions = consumer.partitions_for_topic(name) or set()
+        if not partitions:
+            return 0
+        assigned = [TopicPartition(name, partition) for partition in sorted(partitions)]
+        return sum(consumer.end_offsets(assigned).values())
+    finally:
+        consumer.close()
+
+
+def reset_topic(name):
+    """Похідний топік перезбирається з нуля. Вхідний топік цим не чіпаємо."""
+    import time
+
+    from kafka.admin import KafkaAdminClient
+
+    admin = KafkaAdminClient(**kafka_admin_params(), client_id="kushneruk_fp")
+    try:
+        admin.delete_topics([name])
+        print(f"Видаляю попередній знімок топіка {name}", flush=True)
+    except Exception as exc:
+        text = str(exc).lower()
+        if "unknown" not in text and "not exist" not in text:
+            raise
+    finally:
+        admin.close()
+    for _ in range(20):
+        if topic_message_count(name) == 0 and not _topic_exists(name):
+            break
+        time.sleep(0.5)
+    if _topic_exists(name):
+        raise SystemExit(
+            f"Топік {name} ще видаляється. Зачекайте кілька секунд і запустіть крок знову."
+        )
+    ensure_topic(name)
+
+
+def _topic_exists(name):
+    from kafka import KafkaConsumer
+
+    consumer = KafkaConsumer(**kafka_admin_params())
+    try:
+        return bool(consumer.partitions_for_topic(name))
+    finally:
+        consumer.close()
 
 
 def ensure_topic(name):

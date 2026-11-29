@@ -15,28 +15,34 @@ def clean_text(text):
 def main():
     import os
 
-    os.environ["PYSPARK_SUBMIT_ARGS"] = "--driver-memory 2g pyspark-shell"
+    if not os.environ.get("SPARK_ENV_LOADED"):
+        os.environ["PYSPARK_SUBMIT_ARGS"] = "--driver-memory 2g pyspark-shell"
     import bootstrap_spark
 
     bootstrap_spark.prepare()
     from pyspark.sql.functions import col, udf
     from pyspark.sql.types import StringType
 
-    from layout import BRONZE, SILVER, TABLES
+    from guards import publish_parquet, require_columns, require_path, require_rows
+    from layout import BRONZE, SILVER, TABLE_COLUMNS, TABLES
 
     # Етап 2. Чистка текстових колонок і дедублікація, запис у silver/{table}.
     clean_text_udf = udf(clean_text, StringType())
     spark = bootstrap_spark.session("KushnerukBronzeToSilver")
     try:
         for table in TABLES:
+            require_path(BRONZE / table, f"bronze/{table}")
             df = spark.read.parquet(str(BRONZE / table))
+            require_columns(df, TABLE_COLUMNS[table], f"bronze/{table}")
             for field in df.schema.fields:
                 if isinstance(field.dataType, StringType):
                     df = df.withColumn(field.name, clean_text_udf(col(field.name)))
-            df = df.distinct()
-            df.write.mode("overwrite").parquet(str(SILVER / table))
+            df = df.distinct().cache()
+            require_columns(df, TABLE_COLUMNS[table], f"silver/{table}")
+            require_rows(df, f"silver/{table}")
+            publish_parquet(df, SILVER / table)
             print(f"silver/{table}", flush=True)
-            df.show()
+            spark.read.parquet(str(SILVER / table)).show()
     finally:
         spark.stop()
 
