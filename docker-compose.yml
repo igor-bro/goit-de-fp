@@ -1,6 +1,6 @@
 x-airflow: &airflow
   build: .
-  image: goit-fp-runtime
+  image: olympic-medallion-runtime
   env_file: .env
   environment:
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
@@ -36,7 +36,7 @@ x-airflow: &airflow
 services:
   mysql:
     image: mysql:8.4
-    container_name: goit-fp-mysql
+    container_name: olympic-mysql
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
       MYSQL_DATABASE: olympic_dataset
@@ -73,7 +73,7 @@ services:
   kafka:
     image: apache/kafka:3.9.0
     hostname: kafka
-    container_name: goit-fp-kafka
+    container_name: olympic-kafka
     ports:
       - "19092:19092"
     environment:
@@ -116,7 +116,7 @@ services:
       - -c
       - |
         /entrypoint airflow db migrate
-        /entrypoint airflow users create --username airflow --password airflow --firstname Local --lastname Student --role Admin --email student@local || true
+        /entrypoint airflow users create --username airflow --password airflow --firstname Local --lastname Admin --role Admin --email airflow@local || true
         /entrypoint airflow connections delete spark_default || true
         /entrypoint airflow connections add spark_default --conn-type spark --conn-host 'local[*]' --conn-extra '{"spark-binary":"spark-submit","deploy-mode":"client"}'
     restart: "no"
