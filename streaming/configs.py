@@ -37,7 +37,7 @@ SINK_TABLE = os.environ.get("SINK_TABLE", "olympic_dataset.athlete_avg_stats")
 
 def require_password():
     if not MYSQL_PASSWORD:
-        raise SystemExit("У .env немає MYSQL_PASSWORD. Скопіюйте .env.example і впишіть пароль з кабінету.")
+        raise SystemExit("MYSQL_PASSWORD is missing. Copy .env.example to .env and set MYSQL_PASSWORD.")
 
 
 def kafka_admin_params():
